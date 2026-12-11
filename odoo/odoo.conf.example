@@ -1,0 +1,24 @@
+[options]
+; Üretim şablonu — parola alanları boş bırakılır, servis çalışma zamanında
+; ortam/secret dosyasından okunmalı ya da dosya izinleri 640 + grup odoo olmalı.
+; Bu dosya repoya PAROLAYLA girmez.
+admin_passwd = <CHANGE_ME>            ; master password: DB yönetimi; tahmin edilemez, 20+ karakter
+db_host = 127.0.0.1                   ; PostgreSQL asla 0.0.0.0 dinlemez
+db_port = 5432
+db_user = odoo
+db_password = <CHANGE_ME>
+dbfilter = ^<db>_.*$                   ; host/DB filtresi: yanlış DB'ye düşmeyi engeller
+list_db = False                        ; DB yöneticisi 502 hatası almasın diye her zaman kapalı
+http_port = 127.0.0.1:8069             ; önünde ters proxy var; portu localhost'a bağla
+proxy_mode = True                      ; X-Forwarded-* başlıklarını güven (nginx arkasında)
+workers = 4                            ; (2 x CPU) + 1 kaba kural; cron için ayrı cron workers
+max_cron_threads = 2
+data_dir = /opt/odoo/store
+logfile = /opt/odoo/logs/odoo.log
+log_level = info
+log_handler = :INFO
+without_demo = True
+server_wide_modules = base,web
+
+; Oturum/çerez güvenliği
+; (Odoo 17+ web.base.url ve proxy_mode ile https'i tanır; HSTS nginx tarafında verilir)

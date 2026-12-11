@@ -1,0 +1,21 @@
+# Secret, anahtar, parola — bu repoya girmez
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+known_hosts
+authorized_keys
+*.pass
+*.passwd
+*.secret
+.env
+.env.*
+*credentials*.json
+*dump*.sql
+*dump*.dump
+*.tar.gz
+*.zip
+store/
+filestore/

@@ -1,0 +1,80 @@
+# nginx + TLS (ters proxy)
+
+## Yapı
+
+```
+internet :80/:443 → nginx → 127.0.0.1:<odoo portu>   (veya UFW ile tek IP'ye kısıtlı <port>)
+```
+
+Odoo'nun `proxy_mode = True` olması şart: olmadan `X-Forwarded-Proto` yok sayılır,
+Odoo kendini http sanır ve üretilen linkler/çerezler bozulur.
+
+## Site iskeleti (`/etc/nginx/sites-available/<site>.conf`)
+
+```nginx
+server {
+    listen 80;
+    server_name <domain>;
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    listen 443 ssl http2;
+    server_name <domain>;
+
+    ssl_certificate     /etc/letsencrypt/live/<domain>/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/<domain>/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options SAMEORIGIN always;
+
+    client_max_body_size 64m;          # Odoo ek/yükleme sınırı ile aynı olmalı
+    proxy_read_timeout   720s;         # uzun rapor/export istekleri
+    proxy_send_timeout   720s;
+
+    location / {
+        proxy_pass http://127.0.0.1:8069;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_redirect off;
+    }
+}
+```
+
+## Sertifika
+
+```bash
+certbot --nginx -d <domain> --agree-tos -m <eposta> --redirect   # ilk kurulum
+certbot renew --dry-run                                          # yenileme provası
+systemctl list-timers certbot.timer                              # otomatik yenileme
+```
+
+- 80 portu ACME için açık kalır; kapatılırsa `http-01` yenilemesi kırılır (DNS-01'e geçilir).
+- `certbot.timer` mevcut sunucuda aktif; yenileme sonrası nginx reload certbot'un
+  `--deploy-hook`'una bağlı — hook yoksa `systemctl reload nginx` eklenir.
+
+## Denetim
+
+```bash
+nginx -t                                  # config syntax
+openssl s_client -connect <domain>:443 -servername <domain> </dev/null 2>/dev/null | openssl x509 -noout -dates
+curl -sI https://<domain> | head -5        # HSTS/301 doğru mu
+```
+
+İçerideki Odoo portuna dışarıdan erişilemediğini ayrıca doğrula:
+`curl -m 5 http://<sunucu-ip>:8069/web/login -o /dev/null -w '%{http_code}\n'` → bağlantı kurulmamalı.
+
+## Tuzaklar
+
+- `proxy_pass` ile `Host` başlığı geçmezse Odoo yanlış DB'ye düşer (`dbfilter` bunu yakalar).
+- `client_max_body_size` düşükse büyük ek yüklemesi 413 verir; Odoo tarafındaki
+  `web.max_file_size` ile birlikte ayarlanır.
+- Uzun süren PDF/export isteği 504 ile düşerse `proxy_read_timeout` artırılır;
+  Odoo tarafındaki `limit_time_real` ile tutarlı olmalı.
+- nginx `root` olarak çalışır; `privkey.pem` izinleri 640 + `ssl-cert` grubu olmalı,
+  world-readable bırakmak TLS anahtarını sunucudaki her kullanıcıya açar.
