@@ -4,8 +4,16 @@
 #
 #   sudo bash rehearse.sh            -> kopya olustur, donusumleri uygula, diff bas
 #   sudo bash rehearse.sh --clean    -> eski prova dizinlerini sil
+#   sudo bash rehearse.sh --login-path /web/login -> login-limit baglantisini da prova et
 set -Eeuo pipefail
 [[ ${1:-} == "--clean" ]] && { rm -rf /tmp/vps-rehearse.*; echo "temizlendi"; exit 0; }
+LOGIN_PATHS=()
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --login-path) [[ ${2:-} == /* ]] || { echo "--login-path / ile baslamali"; exit 2; }; LOGIN_PATHS+=("$2"); shift ;;
+    *) echo "bilinmeyen arg: $1"; exit 2 ;;
+  esac; shift
+done
 [[ $EUID -eq 0 ]] || { echo "root gerekli (kopyalar 0600 dosyalar iceriyor)"; exit 1; }
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -23,8 +31,12 @@ echo; echo "=== donusumler ==="
 python3 "$TOOL" default-server-strip --root "$ROOT"
 python3 "$TOOL" stock-default-disable --root "$ROOT"
 python3 "$TOOL" blocklist-include   --root "$ROOT"
+for lp in "${LOGIN_PATHS[@]+"${LOGIN_PATHS[@]}"}"; do
+  python3 "$TOOL" login-limit-include --root "$ROOT" --path "$lp"
+done
 python3 "$TOOL" fail2ban-defaults   --file "$ROOT/etc/fail2ban/jail.local"
 python3 "$TOOL" fail2ban-append     --jail-local "$ROOT/etc/fail2ban/jail.local" --file "$CONF/fail2ban/jail.local.append"
+python3 "$TOOL" fail2ban-log-file   --file "$ROOT/etc/fail2ban/fail2ban.local"
 python3 "$TOOL" sshd-apply          --file "$CONF/sshd/00-hardening.conf" --target "$ROOT/etc/sshd_config"
 
 echo; echo "=== fail2ban konfig testi (kopya uzerinde) ==="
@@ -39,6 +51,8 @@ echo; echo "=== farklar (sadece ilk satirlar) ==="
 diff -ru /etc/nginx    "$ROOT/etc/nginx"    2>/dev/null | grep -E '^(---|\+\+\+|[+-][^+-])' | head -60 || true
 echo "--- fail2ban/jail.local"
 diff -u /etc/fail2ban/jail.local "$ROOT/etc/fail2ban/jail.local" 2>/dev/null | head -40 || true
+echo "--- fail2ban/fail2ban.local (yoksa yeni olusturulacak)"
+diff -u /etc/fail2ban/fail2ban.local "$ROOT/etc/fail2ban/fail2ban.local" 2>/dev/null | head -40 || true
 echo "--- sshd_config"
 diff -u /etc/ssh/sshd_config "$ROOT/etc/sshd_config" | head -40 || true
 

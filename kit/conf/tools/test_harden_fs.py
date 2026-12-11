@@ -109,6 +109,73 @@ class TestBlocklistInclude(Fixture):
         self.assertEqual(self.read(path).count("include snippets/blocklist.conf;"), 2)
 
 
+class TestLoginLimitInclude(Fixture):
+    ODOO = ("server {\n    listen 80;\n"
+            "    location / { proxy_pass http://127.0.0.1:8069; }\n}\n")
+
+    def test_copies_location_root_body_into_exact_block(self):
+        # Govde kopyalanmazsa exact blok location /'i golgeler ve login 404 olur.
+        path = self.vhost(self.ODOO)
+        harden_fs.login_limit_include(self.root)
+        text = self.read(path)
+        self.assertEqual(text.count("location = /web/login {"), 1)
+        self.assertEqual(text.count("include snippets/login-limit.conf;"), 1)
+        self.assertEqual(text.count("proxy_pass http://127.0.0.1:8069;"), 2)
+        # Ikinci gecis duplicate location uretmemeli.
+        harden_fs.login_limit_include(self.root)
+        self.assertEqual(self.read(path), text)
+
+    def test_wires_into_existing_exact_location(self):
+        path = self.vhost(
+            "server {\n    listen 80;\n"
+            "    location = /web/login { proxy_pass http://127.0.0.1:8069; }\n}\n")
+        harden_fs.login_limit_include(self.root)
+        text = self.read(path)
+        self.assertEqual(text.count("location = /web/login {"), 1)
+        self.assertIn("include snippets/login-limit.conf;", text)
+        self.assertIn("proxy_pass http://127.0.0.1:8069;", text)
+
+    def test_skips_vhost_without_location_root(self):
+        body = "server {\n    listen 80;\n    root /var/www;\n}\n"
+        path = self.vhost(body)
+        harden_fs.login_limit_include(self.root)
+        self.assertEqual(self.read(path), body)
+
+    def test_rejects_relative_path(self):
+        self.vhost("server {\n    listen 80;\n}\n")
+        self.assertEqual(harden_fs.login_limit_include(self.root, "web/login"), 1)
+
+
+class TestFail2banLogFile(Fixture):
+    def test_creates_missing_file(self):
+        path = os.path.join(self.root, "etc/fail2ban/fail2ban.local")
+        harden_fs.fail2ban_log_file(path)
+        text = self.read(path)
+        self.assertIn("[Definition]", text)
+        self.assertIn("logtarget = /var/log/fail2ban.log", text)
+        self.assertIn("dbpurgeage = 604800", text)
+
+    def test_replaces_syslog_and_keeps_other_sections(self):
+        path = os.path.join(self.root, "etc/fail2ban/fail2ban.local")
+        self.write(path, "[Definition]\nlogtarget = SYSLOG\nloglevel = INFO\n\n[Thread]\nstacksize = 1\n")
+        harden_fs.fail2ban_log_file(path)
+        text = self.read(path)
+        self.assertIn("logtarget = /var/log/fail2ban.log", text)
+        self.assertNotIn("SYSLOG", text)
+        self.assertIn("loglevel = INFO", text)
+        self.assertIn("[Thread]", text)
+        self.assertIn("dbpurgeage = 604800", text)  # eksikti, eklendi
+
+    def test_keeps_existing_dbpurgeage_and_is_idempotent(self):
+        path = os.path.join(self.root, "etc/fail2ban/fail2ban.local")
+        self.write(path, "[Definition]\ndbpurgeage = 2592000\n")
+        harden_fs.fail2ban_log_file(path)
+        first = self.read(path)
+        self.assertIn("dbpurgeage = 2592000", first)
+        harden_fs.fail2ban_log_file(path)
+        self.assertEqual(self.read(path), first)
+
+
 class TestNoOpOnSecondRun(Fixture):
     def test_all_transforms_are_idempotent(self):
         self.vhost(
@@ -118,16 +185,20 @@ class TestNoOpOnSecondRun(Fixture):
         self.write(self.sshd, "Port 22\nMatch User backup\n    X11Forwarding yes\n")
         jail = os.path.join(self.root, "etc/fail2ban/jail.local")
         self.write(jail, "[DEFAULT]\nbantime = 10m\n\n[sshd]\nenabled = true\n")
+        flocal = os.path.join(self.root, "etc/fail2ban/fail2ban.local")
+        self.write(flocal, "[Definition]\nlogtarget = SYSLOG\n")
 
         def one_pass():
             harden_fs.default_server_strip(self.root)
             harden_fs.blocklist_include(self.root)
+            harden_fs.login_limit_include(self.root)
+            harden_fs.fail2ban_log_file(flocal)
             harden_fs.fail2ban_defaults(jail, "203.0.113.7")
             harden_fs.sshd_apply(self.hardening, self.sshd)
 
         one_pass()
         snap = {}
-        for path in (os.path.join(self.root, "etc/nginx/sites-available/example.conf"), self.sshd, jail):
+        for path in (os.path.join(self.root, "etc/nginx/sites-available/example.conf"), self.sshd, jail, flocal):
             snap[path] = self.read(path, newline="")
         one_pass()
         for path, before in snap.items():

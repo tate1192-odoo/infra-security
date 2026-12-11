@@ -13,6 +13,8 @@ Subcommands
   blocklist-include      add 'include snippets/blocklist.conf;' to each server block
   fail2ban-defaults      set bantime/findtime/maxretry (+ignoreip) in jail.local [DEFAULT]
   fail2ban-append        append the jail sections from a file, once
+  fail2ban-log-file      [Definition] logtarget in fail2ban.local -> log file (recidive reads it)
+  login-limit-include    add "location = <path> { include login-limit }" to every server block
   sshd-apply             merge key/value pairs into sshd_config (18.04 has no drop-in)
 """
 from typing import List, Optional
@@ -121,6 +123,142 @@ def blocklist_include(root, include="snippets/blocklist.conf"):
     if skipped:
         print("  ! include eklenemedi (server blogu yok): %s" % ", ".join(skipped))
     return rc
+
+
+def _locations_in(src):
+    # type: (str) -> List[dict]
+    """Top-level location blocks of a vhost text: modifier, path, brace span,
+    body span and indent. Brace counting only; strings/comments containing
+    braces would confuse it (none exist in the generated configs we touch)."""
+    out = []
+    for m in re.finditer(r"^([ \t]*)location[ \t]+(?:(=|~\*?|\^~)[ \t]+)?([^ \t{]+)[ \t]*\{", src, flags=re.M):
+        open_at = src.index("{", m.start())
+        depth = 0
+        i = open_at
+        while i < len(src):
+            if src[i] == "{":
+                depth += 1
+            elif src[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        if depth != 0:
+            continue
+        out.append({
+            "start": m.start(), "indent": m.group(1),
+            "modifier": m.group(2) or "", "path": m.group(3),
+            "body_start": open_at + 1, "body_end": i, "end": i + 1,
+        })
+    return out
+
+
+def login_limit_include(root, path="/web/login", include="snippets/login-limit.conf"):
+    # type: (str, str, str) -> int
+    """Wire the login rate limit into the vhosts' login location. Opt-in.
+
+    Three cases per server block:
+    - "location = <path>" exists: insert the include inside it (its
+      proxy_pass/root stays authoritative).
+    - Only "location /" exists: create the exact block COPYING location /'s
+      body (proxy_pass, proxy_set_header, ...) plus the include. A bare
+      exact block would shadow location / and 404 the login page, so the
+      body copy is not optional. Bodies with nested locations are skipped.
+    - Neither: skip and say so (manual step), never invent a location.
+    """
+    if not path.startswith("/"):
+        print("  ! gecersiz login yolu (mutlaka / ile baslar): %s" % path)
+        return 1
+    changed, skipped = [], []
+    for link in _server_files(root):
+        if os.path.basename(link) == SKIP_VHOST:
+            continue
+        real = os.path.realpath(link)
+        if not os.path.isfile(real):
+            continue
+        src = _read(real)
+        nl = "\r\n" if "\r\n" in src else "\n"
+        locs = _locations_in(src)
+        exact = [l for l in locs if l["modifier"] == "=" and l["path"] == path]
+        rootloc = [l for l in locs if l["path"] == "/" and l["modifier"] in ("",)]
+        todo = []
+        for loc in exact:
+            body = src[loc["body_start"]:loc["body_end"]]
+            if include in body:
+                continue
+            inner = loc["indent"] + "    "
+            todo.append((loc["body_start"], nl + inner + "include " + include + ";"))
+        if not exact:
+            if not rootloc or "location" in src[rootloc[0]["body_start"]:rootloc[0]["body_end"]]:
+                skipped.append(os.path.basename(real))
+                continue
+            loc = rootloc[0]
+            body = src[loc["body_start"]:loc["body_end"]].strip("\r\n")
+            inner = loc["indent"] + "    "
+            block = (loc["indent"] + "location = " + path + " {" + nl
+                     + inner + "include " + include + ";" + nl
+                     + body + nl + loc["indent"] + "}" + nl)
+            todo.append((loc["start"], block))
+        if not todo:
+            continue
+        for pos, text in sorted(todo, reverse=True):
+            src = src[:pos] + text + src[pos:]
+        _write(real, src, ".bak-login-limit")
+        changed.append(os.path.basename(real))
+    rc = report("login-limit baglandi (%s)" % path, changed)
+    if skipped:
+        print("  ! atlandi (location / yok ya da govde ic ice): %s" % ", ".join(skipped))
+    return rc
+
+
+def fail2ban_log_file(path, target="/var/log/fail2ban.log"):
+    # type: (str, str) -> int
+    """Point fail2ban's own log at a file, in fail2ban.local [Definition].
+
+    The recidive jail reads that file (jail.local.append sets its logpath).
+    On distros where logtarget = SYSLOG / SYSTEMD-JOURNAL / STDOUT, recidive
+    reads an empty or journal-only file and silently never fires. Forcing
+    the file here makes the jail's assumption true; the pre-apply backup of
+    /etc/fail2ban (apply.sh) keeps the change reversible.
+    dbpurgeage is only added when missing: upstream warns recidive's
+    findtime (1d here) must stay well below dbpurgeage, whose 1d default is
+    exactly that boundary.
+    """
+    if not os.path.exists(path):
+        parent = os.path.dirname(path)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write("[Definition]\nlogtarget = %s\ndbpurgeage = 604800\n" % target)
+        print("  fail2ban.local olusturuldu: logtarget=%s dbpurgeage=604800" % target)
+        return 0
+    src = _read(path)
+    nl = "\r\n" if "\r\n" in src else "\n"
+    head = re.search(r"^\[Definition\][ \t]*\r?$", src, flags=re.M)
+    if not head:
+        src = ("[Definition]" + nl + "logtarget = " + target + nl
+               + "dbpurgeage = 604800" + nl + src)
+        _write(path, src, ".bak-hardening")
+        print("  [Definition] eklendi: logtarget=%s dbpurgeage=604800" % target)
+        return 0
+    rest = src[head.end():]
+    nxt = re.search(r"^\[", rest, flags=re.M)
+    body, tail = (rest[:nxt.start()], rest[nxt.start():]) if nxt else (rest, "")
+    head_text, sep = src[:head.start()], src[head.start():head.end()]
+
+    def _set(body, key, value):
+        pat = re.compile(r"^[ \t]*" + key + r"[ \t]*=.*$", flags=re.M)
+        line = "%s = %s" % (key, value)
+        if pat.search(body):
+            return pat.sub(line, body, count=1)
+        return body.rstrip("\r\n") + nl + line + nl
+
+    body = _set(body, "logtarget", target)
+    if not re.search(r"^[ \t]*dbpurgeage[ \t]*=", body, flags=re.M):
+        body = _set(body, "dbpurgeage", "604800")
+    _write(path, head_text + sep + body + tail, ".bak-hardening")
+    print("  [Definition] guncellendi: logtarget=%s" % target)
+    return 0
 
 
 def fail2ban_defaults(path, admin_ip=None, bantime="1d", findtime="1h", maxretry="5"):
@@ -273,6 +411,14 @@ def main(argv=None):
     p = sub.add_parser("fail2ban-append")
     p.add_argument("--jail-local", required=True); p.add_argument("--file", required=True)
 
+    p = sub.add_parser("fail2ban-log-file")
+    p.add_argument("--file", required=True); p.add_argument("--target", default="/var/log/fail2ban.log")
+
+    p = sub.add_parser("login-limit-include")
+    p.add_argument("--root", default="/")
+    p.add_argument("--path", default="/web/login")
+    p.add_argument("--include", default="snippets/login-limit.conf")
+
     p = sub.add_parser("sshd-apply")
     p.add_argument("--file", required=True); p.add_argument("--target", required=True)
 
@@ -287,6 +433,10 @@ def main(argv=None):
         return fail2ban_defaults(args.file, args.admin_ip)
     if args.cmd == "fail2ban-append":
         return fail2ban_append(args.jail_local, args.file)
+    if args.cmd == "fail2ban-log-file":
+        return fail2ban_log_file(args.file, args.target)
+    if args.cmd == "login-limit-include":
+        return login_limit_include(args.root, args.path, args.include)
     if args.cmd == "sshd-apply":
         return sshd_apply(args.file, args.target)
     return 2

@@ -65,7 +65,8 @@ ile anahtar girişinin çalıştığını doğrula, ikinci bir terminal açık t
     conf/nginx/conf.d/00-limits.conf          limit_req_zone tanımları
     conf/nginx/snippets/blocklist.conf        scanner path -> 444
     conf/nginx/sites-available/00-default-deny.conf   bilinmeyen Host -> 444
-    conf/tools/harden_fs.py       dosya dönüşümleri (idempotent, --root ile test edilebilir)
+    conf/tools/harden_fs.py       dosya dönüşümleri (idempotent, --root ile test edilebilir;
+                                  login-limit-include ve fail2ban-log-file dahil)
     conf/tools/test_harden_fs.py  dönüşümlerin regresyon testleri (stdlib unittest)
     scripts/audit.sh              salt-okunur denetim raporu
     scripts/apply.sh              katmanlı uygulama (varsayılan dry-run)
@@ -75,6 +76,14 @@ ile anahtar girişinin çalıştığını doğrula, ikinci bir terminal açık t
 
 Akış: `audit.sh` (ne var?) → `rehearse.sh` (ne değişecek, kırılır mı?) →
 `apply.sh` dry-run → `apply.sh --apply` → `verify.sh` (oldu mu?).
+
+Login limiti varsayılan olarak **bağlanmaz**: snippet kurulur, ama vhost'lara
+`location = <yol>` bloğunu yalnız açıkça istersen eklersin —
+`apply.sh --apply --login-path /web/login` (Odoo; PHP için `/wp-login.php`).
+Bağlantı iki şekilde olur: exact `location = <yol>` zaten varsa include içine
+yazılır; yalnız `location /` varsa `proxy_pass` gövdesi kopyalanarak exact blok
+oluşturulur (yalnız limit içeren çıplak blok `location /`'i gölgeler, login'i
+404 yapar). İkisi de yoksa vhost atlanır ve raporlanır.
 
 ## 4.1 Bu plan nasıl doğrulandı (gerçek çıktılar)
 
@@ -139,6 +148,15 @@ Referans sunucuda (18 vhost, 662 satır bugünkü access log) kuru prova:
   için geçerlidir. Eksik anahtarları dosya sonuna eklemek, sshd_config `Match` ile
   bitiyorsa sertleştirmeyi tek kullanıcıya yazar (sessizce etkisiz). `harden_fs.py`
   eksik anahtarları ilk `Match` satırının **üstüne** ekler.
+- **`recidive` logtarget tuzağı**: recidive, fail2ban'in kendi log'unu okur.
+  Dağıtım `fail2ban.conf` içinde `logtarget = SYSLOG` (journal) diyorsa
+  `/var/log/fail2ban.log` boş kalır ve jail sessizce hiç ateşlemez.
+  `apply.sh` bu yüzden `harden_fs.py fail2ban-log-file` ile
+  `/etc/fail2ban/fail2ban.local` `[Definition]` bölümüne
+  `logtarget = /var/log/fail2ban.log` yazar (eski değer yedekte durur) ve
+  `verify.sh` etkin hedefi `fail2ban-client get logtarget` ile assert eder.
+  Aynı bölümde `dbpurgeage` yoksa 604800 eklenir: recidive `findtime = 1d`
+  ister, varsayılan `dbpurgeage = 1d` tam sınırda kalırdı.
 - **CRLF vhost'ta ekleme**: `\{[ \t]*\r?$` gibi bir desen `\r`'ı eşleşmeye katar ve
   ardından `\r\n` eklenirse `\r\r\n` + LF-only satır oluşur. Desen lookahead
   (`(?=[ \t]*\r?$)`) kullanır; satır sonları korunur.
@@ -146,7 +164,7 @@ Referans sunucuda (18 vhost, 662 satır bugünkü access log) kuru prova:
 ## 5.1 Testler
 
 ```bash
-python3 -m unittest discover -s conf/tools -p "test_*.py" -v   # 6 test, fixture üzerinde
+python3 -m unittest discover -s conf/tools -p "test_*.py" -v   # 13 test, fixture üzerinde
 ```
 
 Testler üç davranışı kilitler: `Match` öncesine ekleme, CRLF koruma (vhost + sshd),
