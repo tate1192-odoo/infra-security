@@ -6,6 +6,7 @@
 #   sudo bash apply.sh --apply --step nginx -> tek katman (firewall|nginx|fail2ban|ssh)
 #   sudo bash apply.sh --admin-ip 88.x.x.x  -> YALNIZ fail2ban ignoreip (ufw kurali yazilmaz)
 #   sudo bash apply.sh --admin-ip IP --app-port 8069 -> ek olarak port kisitli ufw kurali
+#   sudo bash apply.sh --apply --login-path /web/login -> login-limit'i vhost'lara baglar (tekrarlanabilir)
 #
 # Dosya donusumleri conf/tools/harden_fs.py icinde (idempotent, --root ile test edilebilir).
 # Ayni donusumleri once kopya uzerinde gormek icin: sudo bash rehearse.sh
@@ -16,6 +17,7 @@ MODE=dry
 STEP=all
 ADMIN_IP=""
 APP_PORT=""
+LOGIN_PATHS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     --apply) MODE=apply ;;
@@ -23,6 +25,7 @@ while [[ $# -gt 0 ]]; do
     --step) STEP=${2:?}; shift ;;
     --admin-ip) ADMIN_IP=${2:?}; shift ;;
     --app-port) APP_PORT=${2:?}; shift ;;
+    --login-path) [[ ${2:-} == /* ]] || { echo "--login-path / ile baslamali: ${2:-}"; exit 2; }; LOGIN_PATHS+=("$2"); shift ;;
     -h|--help) sed -n '2,/^set -Eeuo pipefail/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "bilinmeyen arg: $1"; exit 2 ;;
   esac; shift
@@ -71,7 +74,6 @@ do_firewall() {
   run ufw allow 80/tcp
   run ufw allow 443/tcp
   run ufw limit "$SSH_PORT"/tcp
-  [[ $SSH_PORT != 22 ]] && run ufw limit 22/tcp
   # 10000/tcp (Webmin) eski bir referans sunucudan kalan kural; yeni kurulumda
   # yoksa hicbir sey yapmaz. Baska bir panel portu aciksa elle kapatilir.
   ufw status | grep -qE '^10000' && run ufw delete allow 10000/tcp
@@ -91,7 +93,8 @@ do_firewall() {
 # ------------------------------------------------------------------- nginx
 do_nginx() {
   banner "L3 nginx (blocklist + default-deny + limit_req)"
-  mkdir -p /etc/nginx/snippets /etc/nginx/conf.d
+  # mkdir dry-run'da da calisirsa "hicbir seye dokunma" sozu bozulur; yalniz apply'da.
+  if [[ $MODE == apply ]]; then mkdir -p /etc/nginx/snippets /etc/nginx/conf.d; fi
   write /etc/nginx/conf.d/00-limits.conf              "$CONF/nginx/conf.d/00-limits.conf"
   write /etc/nginx/snippets/blocklist.conf            "$CONF/nginx/snippets/blocklist.conf"
   write /etc/nginx/snippets/login-limit.conf          "$CONF/nginx/snippets/login-limit.conf"
@@ -107,6 +110,12 @@ do_nginx() {
   py default-server-strip --root /
   py stock-default-disable --root /
   py blocklist-include --root /
+  # Login limiti opt-in: --login-path verilmezse hicbir vhost'a dokunulmaz.
+  # Verilirse (Odoo'da /web/login) exact blok ya doldurulur ya location / govdesi
+  # kopyalanarak olusturulur (ciplak exact blok proxy_pass'i golgeler, login 404 olur).
+  for lp in "${LOGIN_PATHS[@]+"${LOGIN_PATHS[@]}"}"; do
+    py login-limit-include --root / --path "$lp"
+  done
 
   echo "  + nginx -t"
   if [[ $MODE == apply ]]; then
@@ -125,6 +134,10 @@ do_fail2ban() {
   fi
   py fail2ban-defaults --file /etc/fail2ban/jail.local ${ADMIN_IP:+--admin-ip "$ADMIN_IP"}
   py fail2ban-append --jail-local /etc/fail2ban/jail.local --file "$CONF/fail2ban/jail.local.append"
+  # recidive, fail2ban'in kendi log dosyasini okur. logtarget SYSLOG/journal ise
+  # dosya bossa jail sessizce olu kalir -> fail2ban.local [Definition]'a dosyayi sabitle.
+  # (Geri alma: $BACKUP/fail2ban altindaki eski fail2ban.local/fail2ban.conf.)
+  py fail2ban-log-file --file /etc/fail2ban/fail2ban.local
 
   echo "  + fail2ban-client -t && restart"
   if [[ $MODE == apply ]]; then

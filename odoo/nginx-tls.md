@@ -42,8 +42,8 @@ server {
     add_header X-Frame-Options SAMEORIGIN always;
 
     client_max_body_size 64m;          # Odoo ek/yükleme sınırı ile aynı olmalı
-    proxy_read_timeout   720s;         # uzun rapor/export istekleri
-    proxy_send_timeout   720s;
+    proxy_read_timeout   1200s;        # uzun rapor/export; odoo.conf limit_time_real ile aynı
+    proxy_send_timeout   1200s;
 
     location / {
         proxy_pass http://127.0.0.1:8069;
@@ -65,7 +65,7 @@ server {
         proxy_set_header Host       $host;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 720s;
+        proxy_read_timeout 1200s;
     }
 }
 ```

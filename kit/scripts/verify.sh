@@ -9,7 +9,7 @@ chk() { # chk "aciklama" kosul_komutu...
 }
 chk "ufw aktif ve default deny"        bash -c 'ufw status verbose | grep -q "Status: active" && ufw status verbose | grep -q "Default: deny (incoming)"'
 chk "10000/tcp kapali (eski Webmin)"     bash -c '! ufw status | grep -qE "^10000"'
-chk "22 limitli veya kisitli"          bash -c 'ufw status | grep -qE "^22/tcp +(LIMIT|ALLOW +[0-9])"'
+chk "ssh portu limitli/kisitli"        bash -c 'p=$(sshd -T 2>/dev/null | awk "/^port /{print \$2; exit}"); p=${p:-22}; ufw status | grep -qE "^$p/tcp +(LIMIT|ALLOW +[0-9])"'
 chk "ssh parola kapali"                bash -c 'sshd -T | grep -qi "^passwordauthentication no"'
 chk "root parola kapali"               bash -c 'sshd -T | grep -qiE "^permitrootlogin (no|prohibit-password|without-password)"'
 chk "nginx config gecerli"             nginx -t
@@ -22,6 +22,7 @@ chk "nginx-botsearch jail"             bash -c 'fail2ban-client status | grep -q
 chk "nginx-probe jail"                 bash -c 'fail2ban-client status | grep -q nginx-probe'
 chk "sshd jail"                        bash -c 'fail2ban-client status | grep -qE "(^|[[:space:],]) *sshd"'
 chk "recidive jail"                    bash -c 'fail2ban-client status | grep -q recidive'
+chk "recidive log hedefi dosya"        bash -c 'fail2ban-client get logtarget 2>/dev/null | grep -q "/var/log/fail2ban.log"'
 chk "bantime >= 1 gun"                 bash -c 'python3 - <<EOF
 import configparser,glob,sys
 c=configparser.ConfigParser(strict=False,inline_comment_prefixes=None)

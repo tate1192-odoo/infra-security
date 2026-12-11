@@ -24,6 +24,7 @@ API token, müşteri verisi. Yer tutucu kullanılır: `<sunucu-ip>`, `<yonetici-
 | `checklists/yeni-vps.md` | Sıfır VPS'i yayına alma listesi |
 | `checklists/yeni-odoo.md` | Yeni Odoo kurulumu/DB'si için güvenlik listesi |
 | `runbook/erisim-matrisi.md` | Erişim matrisi şablonu + periyodik kontrol komutları |
+| `kit/` | Çalıştırılabilir sertleştirme kiti (audit → rehearse → apply → verify) + daemon config şablonları |
 
 ## Nasıl kullanılır
 

@@ -59,8 +59,11 @@ ile filtrenin gerçekten okuduğu log hedefi görülür.
   `_SYSTEMD_UNIT=fail2ban.service` filtresi beklenmeyen eşleşmeler üretir. Ban sayısı
   0 kalıyorsa `fail2ban-client -d | grep recidive` ile filtre eşleşmesini oku.
 - `recidive` `logpath = /var/log/fail2ban.log` varsayar; dağıtımda `logtarget = SYSLOG`
-  ise jail hiç ateşlemez. `grep -r logtarget /etc/fail2ban/` ile kontrol et; değilse
-  `jail.local` içinde `[recidive]` altına `backend = auto` + journal ya da doğru logpath yaz.
+  ise jail hiç ateşlemez. Kit bu tuzağı kapatır: `apply.sh`, `fail2ban.local`
+  `[Definition]` bölümüne `logtarget = /var/log/fail2ban.log` yazar (gerekirse
+  `dbpurgeage = 604800` ekler) ve `verify.sh` etkin hedefi assert eder. Elle
+  kurulumda `grep -r logtarget /etc/fail2ban/` ile kontrol et; dosyaya çevrilmezse
+  `[recidive]` altına `backend = systemd` + journalmatch gerekir.
 - Jail bloklarını elle eklerken dosyada ikinci bir `[DEFAULT]` bölümü oluşturmayın
   ("File contains no section headers" ile fail2ban açılmaz); DEFAULT anahtarları
   mevcut bölümün içinde güncellenir.
